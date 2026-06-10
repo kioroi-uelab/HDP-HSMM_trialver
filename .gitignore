@@ -1,0 +1,33 @@
+
+# Pythonの自動生成キャッシュ
+
+**/__pycache__/
+
+*.pyc
+
+
+
+# 仮想環境フォルダ（hsmm_envを追加）
+
+.venv/
+
+venv/
+
+env/
+
+hsmm_env/
+
+
+
+# データファイルやログ
+
+*.csv
+
+*.npy
+
+*.log
+
+*.png
+
+*.jpg
+

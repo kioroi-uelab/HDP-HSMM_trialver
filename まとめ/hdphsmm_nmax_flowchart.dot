@@ -1,0 +1,44 @@
+digraph HDP_HSMM_Nmax {
+    rankdir=TB;
+    node [shape=box, style="rounded,filled", fillcolor="#E8F4F8", fontname="Arial"];
+    
+    # Input
+    input [label="📥 入力\n17,520レコード\n(93.9%ゼロ)", fillcolor="#FFE8E8"];
+    
+    # Preprocessing
+    preproc [label="⚙️ 前処理\n0値除外→1,060\nLog1p+Scaler"];
+    
+    # Conditions
+    cond1 [label="Nmax∈{8,10,12,15,20}", shape="ellipse"];
+    cond2 [label="γ=4.0, α=2.0, κ₀=0.03", shape="ellipse"];
+    seeds [label="8シード実行", shape="ellipse"];
+    
+    # Learning
+    learn [label="🧠 HDP-HSMM学習\nGibbs Sampling (50iter)", fillcolor="#E8F8E8"];
+    
+    # Latent
+    latent [label="🎯 潜在変数\nzₜ, dₛ, Transition", shape="diamond"];
+    
+    # Restoration
+    restore [label="🔄 復元\nstateseq_full (17,520)", fillcolor="#F0E8F8"];
+    
+    # Output
+    output1 [label="📊 state_summary.csv", fillcolor="#F0F8E8"];
+    output2 [label="📊 state_sequence.csv", fillcolor="#F0F8E8"];
+    
+    # Analysis
+    analysis [label="💡 分析\nNmax vs 安定状態数", fillcolor="#FFF8E8"];
+    
+    # Edges
+    input -> preproc;
+    preproc -> learn;
+    cond1 -> learn;
+    cond2 -> learn;
+    seeds -> learn;
+    learn -> latent;
+    latent -> restore;
+    restore -> output1;
+    restore -> output2;
+    output1 -> analysis;
+    output2 -> analysis;
+}
