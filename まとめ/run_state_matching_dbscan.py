@@ -26,6 +26,9 @@ STANDBY_STATE_ID = -2
 DBSCAN_EPS = 0.4
 DBSCAN_MIN_SAMPLES = 3
 
+# 全シードの状態系列をまとめたファイル名（hdphsmm_nmax_multi_resume.py の出力と合わせる）
+COMBINED_SEQUENCE_FILENAME = 'hsmm_state_sequence_all.csv'
+
 DISTINCT_COLORS = [
     '#377EB8', '#E41A1C', '#4DAF4A', '#FF7F00', '#984EA3',
     '#00BFC4', '#F781BF', '#A65628', '#F8766D', '#00BA38',
@@ -38,10 +41,29 @@ def load_data_from_folder(timestamp_dir):
     タイムスタンプフォルダ内の各シード（00〜07等）のCSVファイルをロードする
     """
     summary_files = sorted(timestamp_dir.glob('hsmm_state_summary_*.csv'))
-    sequence_files = sorted(timestamp_dir.glob('hsmm_state_sequence_*.csv'))
-    
+    combined_sequence_file = timestamp_dir / COMBINED_SEQUENCE_FILENAME
+    if combined_sequence_file.exists():
+        # 新形式: 全シードの状態系列が1ファイルにまとまっている（列 seed_00, seed_01, ...）
+        sequence_files = []
+    else:
+        # 旧形式: シードごとに hsmm_state_sequence_XX_*.csv
+        sequence_files = sorted(timestamp_dir.glob('hsmm_state_sequence_[0-9]*.csv'))
+
     summaries = {}
     sequences = {}
+
+    if combined_sequence_file.exists():
+        try:
+            df_all = pd.read_csv(combined_sequence_file)
+            for col in df_all.columns:
+                if col.startswith('seed_'):
+                    seed_id = int(col[len('seed_'):])
+                    sequences[seed_id] = pd.DataFrame({
+                        'time_index': df_all['time_index'],
+                        'state': df_all[col],
+                    })
+        except Exception as e:
+            print(f"     ⚠️ 時系列シーケンス読込失敗 ({combined_sequence_file.name}): {e}")
     
     for f in summary_files:
         try:
@@ -170,60 +192,67 @@ def run_dbscan_and_plot(house_id, target_name, summaries, output_dir, eps=DBSCAN
 def run_ensemble_voting(sequences, correspondence, max_time_index=17520):
     """
     シード間の多数決投票および時間平滑化処理を行い、代表状態時系列を作成する。
+
+    以前は「時刻 × シード」の二重ループで1点ずつ iloc 参照していたが、100シードだと
+    1項目あたり数十秒かかるため、シード×時刻の行列にまとめて numpy で一括集計する。
+    出力（同票時の選び方を含む）は以前の実装と同じになるようにしている：
+      - 投票は対応表で写像した状態。対応表にない状態(NaN)は棄権扱い
+      - 同票のときは、シードの並び順で先に現れた状態を採用
+        （以前の pd.Series(votes).value_counts() の先頭と同じ）
     """
-    mapped_data = {}
-    for seed_id, ts_df in sequences.items():
-        df_mapped = ts_df.copy()
+    seed_ids = list(sequences.keys())
+    n_seeds = len(seed_ids)
+
+    # 写像後の状態を (シード数 × 時刻) の行列に並べる。系列が短い部分は NaN（棄権）
+    mapped = np.full((n_seeds, max_time_index), np.nan)
+    for i, seed_id in enumerate(seed_ids):
+        states = sequences[seed_id]['state']
         if seed_id in correspondence:
-            mapping_dict = correspondence[seed_id]
-            df_mapped['mapped_state'] = df_mapped['state'].map(mapping_dict)
-            # 待機状態(0)は固定で待機状態ID(-2)へマップ
-            df_mapped.loc[df_mapped['state'] == 0, 'mapped_state'] = STANDBY_STATE_ID
+            m = states.map(correspondence[seed_id]).to_numpy(dtype=float, copy=True)
         else:
-            df_mapped['mapped_state'] = df_mapped['state']
-            df_mapped.loc[df_mapped['state'] == 0, 'mapped_state'] = STANDBY_STATE_ID
-        mapped_data[seed_id] = df_mapped
-        
-    voting_results = []
-    for t in range(max_time_index):
-        votes = []
-        seed_ids_present = []
-        for seed_id, df_mapped in mapped_data.items():
-            if t < len(df_mapped):
-                state = df_mapped.iloc[t]['mapped_state']
-                if not pd.isna(state):
-                    votes.append(int(state))
-                    seed_ids_present.append(seed_id)
-                    
-        if votes:
-            vote_counts = pd.Series(votes).value_counts()
-            most_common_state = int(vote_counts.index[0])
-            vote_count = vote_counts.iloc[0]
-            confidence = vote_count / len(votes)
-        else:
-            most_common_state = STANDBY_STATE_ID
-            confidence = 0.0
-            
-        voting_results.append({
-            'time_index': t,
-            'voted_state': most_common_state,
-            'confidence': confidence,
-            'num_votes': len(votes),
-            'seed_votes': ','.join(map(str, seed_ids_present))
-        })
-        
-    df_voting = pd.DataFrame(voting_results)
-    df_voting['smoothed_state'] = df_voting['voted_state'].copy()
-    
+            m = states.to_numpy(dtype=float, copy=True)
+        # 待機状態(0)は固定で待機状態ID(-2)へマップ
+        m[states.to_numpy() == 0] = STANDBY_STATE_ID
+        n = min(len(m), max_time_index)
+        mapped[i, :n] = m[:n]
+
+    valid = ~np.isnan(mapped)
+    num_votes = valid.sum(axis=0)
+
+    # 状態ごとの得票数と、最初にその状態へ投票したシードの位置
+    candidates = np.unique(mapped[valid])
+    best_state = np.full(max_time_index, STANDBY_STATE_ID, dtype=np.int64)
+    best_count = np.zeros(max_time_index, dtype=np.int64)
+    best_first = np.full(max_time_index, n_seeds, dtype=np.int64)
+    for s in candidates:
+        hit = mapped == s
+        count = hit.sum(axis=0)
+        first = np.where(hit.any(axis=0), hit.argmax(axis=0), n_seeds)
+        better = (count > best_count) | ((count == best_count) & (count > 0) & (first < best_first))
+        best_state[better] = int(s)
+        best_count[better] = count[better]
+        best_first[better] = first[better]
+
+    confidence = np.where(num_votes > 0, best_count / np.maximum(num_votes, 1), 0.0)
+
+    seed_labels = np.array([str(s) for s in seed_ids], dtype=object)
+    seed_votes = [','.join(seed_labels[valid[:, t]]) for t in range(max_time_index)]
+
     # 確信度が低い（0.5未満）部分を前後の状態で時間平滑化
-    for t in range(1, len(df_voting) - 1):
-        if df_voting.loc[t, 'confidence'] < 0.5:
-            prev_state = df_voting.loc[t - 1, 'smoothed_state']
-            next_state = df_voting.loc[t + 1, 'smoothed_state']
-            if prev_state == next_state:
-                df_voting.loc[t, 'smoothed_state'] = prev_state
-                
-    return df_voting
+    # （直前は平滑化後、直後は平滑化前の値を見る逐次処理。以前の実装と同じ）
+    smoothed = best_state.copy()
+    for t in range(1, max_time_index - 1):
+        if confidence[t] < 0.5 and smoothed[t - 1] == smoothed[t + 1]:
+            smoothed[t] = smoothed[t - 1]
+
+    return pd.DataFrame({
+        'time_index': np.arange(max_time_index),
+        'voted_state': best_state,
+        'confidence': confidence,
+        'num_votes': num_votes,
+        'seed_votes': seed_votes,
+        'smoothed_state': smoothed,
+    })
 
 def plot_and_save_heatmap(df_voting, house_id, target_name, output_dir):
     """
@@ -307,84 +336,118 @@ def plot_and_save_heatmap(df_voting, house_id, target_name, output_dir):
         plt.close(fig)
         print(f"     🎨 ヒートマップ図を保存しました: {heatmap_path.name}")
 
+def parse_args():
+    import argparse
+    parser = argparse.ArgumentParser(description="HDP-HSMM結果のDBSCAN状態対応付け・多数決")
+    parser.add_argument(
+        '--fiscal-years', type=str, default='2021,2022,2023,2025',
+        help='カンマ区切りの対象年度（既定: 2021,2022,2023,2025）',
+    )
+    parser.add_argument(
+        '--num-seeds', type=int, default=None,
+        help='シード数を増やして計算した結果（result/大林新星和不動産_FY{年度}_seed{N}）を対象にする場合に指定。'
+             '未指定時は従来どおり result_大林新星和不動産_FY{年度} を対象にする',
+    )
+    parser.add_argument(
+        '--result-root', type=str, default=None,
+        help='hdphsmm_nmax_multi_resume.py に --result-root を指定して計算した場合、同じフォルダを指定する'
+             '（その下の 大林新星和不動産_FY{年度}/ を処理する）',
+    )
+    return parser.parse_args()
+
+
 def main():
-    base_dir = Path('/home/ioroi/H/HDP-HSMM_trialver/result/大林新星和不動産')
+    args = parse_args()
+    fy_years = [y.strip() for y in args.fiscal_years.split(',') if y.strip()]
     nmax = 20
+
+    for fy_year in fy_years:
+        if args.result_root:
+            base_dir = Path(args.result_root).expanduser().resolve() / f'大林新星和不動産_FY{fy_year}'
+        elif args.num_seeds:
+            base_dir = Path(f'/home/ioroi/H/HDP-HSMM_trialver/result/大林新星和不動産_FY{fy_year}_seed{args.num_seeds}')
+        else:
+            base_dir = Path(f'/home/ioroi/H/HDP-HSMM_trialver/result_大林新星和不動産_FY{fy_year}')
+        print(f"年度: FY{fy_year}")
     
-    # 🛠️ すべての号地に対して実行
-    house_dirs = sorted([d for d in base_dir.iterdir() if d.is_dir() and d.name.endswith('号地')])
-    print(f"🔍 探索対象ディレクトリ: {base_dir}")
-    print(f"🏠 検出された号地数: {len(house_dirs)}")
-    
-    for house_dir in house_dirs:
-        try:
-            house_id = int(house_dir.name.replace('号地', ''))
-        except ValueError:
+        if not base_dir.exists():
+            print(f"{base_dir}が見つかりません。スキップします。")
             continue
-            
-        print(f"\n==========================================")
-        print(f"🏠 処理開始: {house_dir.name} (ID: {house_id})")
-        print(f"==========================================")
-        
-        # ターゲットディレクトリの走査
-        target_dirs = sorted([d for d in house_dir.iterdir() if d.is_dir()])
-        
-        for target_dir in target_dirs:
-            target_name = target_dir.name
-            nmax_dir = target_dir / "nmax_exploration" / f"Nmax{nmax}"
-            
-            # HDP-HSMM の出力フォルダがある場合のみ処理
-            if not nmax_dir.exists():
+    
+        # 🛠️ すべての号地に対して実行
+        house_dirs = sorted([d for d in base_dir.iterdir() if d.is_dir() and d.name.endswith('号地')])
+        print(f"🔍 探索対象ディレクトリ: {base_dir}")
+        print(f"🏠 検出された号地数: {len(house_dirs)}")
+    
+        for house_dir in house_dirs:
+            try:
+                house_id = int(house_dir.name.replace('号地', ''))
+            except ValueError:
                 continue
-                
-            print(f"\n   🎯 項目: {target_name}")
             
-            # 各タイムスタンプディレクトリを走査
-            timestamp_dirs = sorted([d for d in nmax_dir.iterdir() if d.is_dir()])
+            print(f"\n==========================================")
+            print(f"🏠 処理開始: {house_dir.name} (ID: {house_id})")
+            print(f"==========================================")
             
-            if not timestamp_dirs:
-                print("      ⚠️ タイムスタンプディレクトリが見つかりません。")
-                continue
+            # ターゲットディレクトリの走査
+            target_dirs = sorted([d for d in house_dir.iterdir() if d.is_dir()])
+        
+            for target_dir in target_dirs:
+                target_name = target_dir.name
+                nmax_dir = target_dir / "nmax_exploration" / f"Nmax{nmax}"
                 
-            for timestamp_dir in timestamp_dirs:
-                print(f"      📂 タイムスタンプフォルダ: {timestamp_dir.name}")
-                
-                # シードデータのロード
-                summaries, sequences = load_data_from_folder(timestamp_dir)
-                
-                if not summaries or not sequences:
-                    print("         ⚠️ 必要な CSV ファイル（summary または sequence）が見つかりません。")
+                # HDP-HSMM の出力フォルダがある場合のみ処理
+                if not nmax_dir.exists():
                     continue
                     
-                print(f"         ✓ ロード完了: サマリー={len(summaries)}シード, シーケンス={len(sequences)}シード")
+                print(f"\n   🎯 項目: {target_name}")
                 
-                # 1. DBSCANクラスタリング & 散布図保存
-                print("         📝 DBSCANクラスタリング実行中...")
-                correspondence = run_dbscan_and_plot(
-                    house_id=house_id,
-                    target_name=target_name,
-                    summaries=summaries,
-                    output_dir=timestamp_dir,
-                    eps=DBSCAN_EPS,
-                    min_samples=DBSCAN_MIN_SAMPLES
-                )
+                # 各タイムスタンプディレクトリを走査
+                timestamp_dirs = sorted([d for d in nmax_dir.iterdir() if d.is_dir()])
                 
-                if not correspondence:
-                    print("         ❌ クラスタ対応表の作成に失敗しました。")
+                if not timestamp_dirs:
+                    print("      ⚠️ タイムスタンプディレクトリが見つかりません。")
                     continue
                     
-                # 2. 多数決投票と時間平滑化
-                print("         📝 多数決投票と平滑化を実行中...")
-                df_voting = run_ensemble_voting(sequences, correspondence)
-                
-                # 3. モード系列CSV保存
-                csv_filename = f"ensemble_states_{house_id}号地_{target_name}_Nmax{nmax}.csv"
-                csv_path = timestamp_dir / csv_filename
-                df_voting.to_csv(csv_path, index=False, encoding='utf-8-sig')
-                print(f"         💾 モード系列CSVを保存しました: {csv_filename}")
-                
-                # 4. ヒートマップ描画・保存
-                plot_and_save_heatmap(df_voting, house_id, target_name, timestamp_dir)
+                for timestamp_dir in timestamp_dirs:
+                    print(f"      📂 タイムスタンプフォルダ: {timestamp_dir.name}")
+                    
+                    # シードデータのロード
+                    summaries, sequences = load_data_from_folder(timestamp_dir)
+                    
+                    if not summaries or not sequences:
+                        print("         ⚠️ 必要な CSV ファイル（summary または sequence）が見つかりません。")
+                        continue
+                        
+                    print(f"         ✓ ロード完了: サマリー={len(summaries)}シード, シーケンス={len(sequences)}シード")
+                    
+                    # 1. DBSCANクラスタリング & 散布図保存
+                    print("         📝 DBSCANクラスタリング実行中...")
+                    correspondence = run_dbscan_and_plot(
+                        house_id=house_id,
+                        target_name=target_name,
+                        summaries=summaries,
+                        output_dir=timestamp_dir,
+                        eps=DBSCAN_EPS,
+                        min_samples=DBSCAN_MIN_SAMPLES
+                    )
+                    
+                    if not correspondence:
+                        print("         ❌ クラスタ対応表の作成に失敗しました。")
+                        continue
+                        
+                    # 2. 多数決投票と時間平滑化
+                    print("         📝 多数決投票と平滑化を実行中...")
+                    df_voting = run_ensemble_voting(sequences, correspondence)
+                    
+                    # 3. モード系列CSV保存
+                    csv_filename = f"ensemble_states_{house_id}号地_{target_name}_Nmax{nmax}.csv"
+                    csv_path = timestamp_dir / csv_filename
+                    df_voting.to_csv(csv_path, index=False, encoding='utf-8-sig')
+                    print(f"         💾 モード系列CSVを保存しました: {csv_filename}")
+                    
+                    # 4. ヒートマップ描画・保存
+                    plot_and_save_heatmap(df_voting, house_id, target_name, timestamp_dir)
 
 if __name__ == '__main__':
     main()
