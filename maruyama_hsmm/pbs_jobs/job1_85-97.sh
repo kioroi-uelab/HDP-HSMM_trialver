@@ -1,6 +1,6 @@
 #!/bin/bash
 #PBS -N hsmm_job1_85-97
-#PBS -l select=1:ncpus=4
+#PBS -l select=1:ncpus=8
 #PBS -l walltime=06:00:00
 #PBS -j oe
 
