@@ -37,3 +37,7 @@ hsmm_env/
 # 100シード再計算の結果（容量が大きいため管理対象外）
 
 result_seed100/
+まとめ/dbscan_tuning/preview_A/
+まとめ/dbscan_tuning/logs_A/
+まとめ/dbscan_tuning/*.log
+まとめ/dbscan_tuning_grid.log

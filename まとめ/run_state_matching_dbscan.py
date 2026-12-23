@@ -353,13 +353,44 @@ def parse_args():
         help='hdphsmm_nmax_multi_resume.py に --result-root を指定して計算した場合、同じフォルダを指定する'
              '（その下の 大林新星和不動産_FY{年度}/ を処理する）',
     )
-    return parser.parse_args()
+    parser.add_argument(
+        '--eps', type=float, default=DBSCAN_EPS,
+        help=f'DBSCANの eps（既定: {DBSCAN_EPS}）',
+    )
+    parser.add_argument(
+        '--min-samples', type=int, default=None,
+        help=f'DBSCANの min_samples（固定値）。--min-samples-frac と同時には使わない（どちらも未指定時: {DBSCAN_MIN_SAMPLES}）',
+    )
+    parser.add_argument(
+        '--min-samples-frac', type=float, default=None,
+        help='min_samples をシード数（読み込めたサマリー数）に対する割合で指定する（例: 0.3 → 100シードなら30）。'
+             '「その割合以上のシードで再現された状態をモードとみなす」という意味になる',
+    )
+    parser.add_argument(
+        '--houses', type=str, default=None,
+        help='カンマ区切りの対象号地（例: "80,84,124"）。未指定時は全号地',
+    )
+    parser.add_argument(
+        '--output-root', type=str, default=None,
+        help='図・CSVの出力先。指定すると {output-root}/FY{年度}/{号地}号地/ に出力し、結果フォルダには書き込まない'
+             '（パラメータ確認用）。未指定時は従来どおり各タイムスタンプフォルダに出力する',
+    )
+    args = parser.parse_args()
+    if args.min_samples is not None and args.min_samples_frac is not None:
+        parser.error('--min-samples と --min-samples-frac は同時に指定できません')
+    return args
 
 
 def main():
     args = parse_args()
     fy_years = [y.strip() for y in args.fiscal_years.split(',') if y.strip()]
     nmax = 20
+    target_houses = {h.strip() for h in args.houses.split(',')} if args.houses else None
+    eps = args.eps
+    if args.min_samples_frac is not None:
+        print(f"DBSCAN: eps={eps}, min_samples=シード数×{args.min_samples_frac}")
+    else:
+        print(f"DBSCAN: eps={eps}, min_samples={args.min_samples or DBSCAN_MIN_SAMPLES}")
 
     for fy_year in fy_years:
         if args.result_root:
@@ -376,6 +407,8 @@ def main():
     
         # 🛠️ すべての号地に対して実行
         house_dirs = sorted([d for d in base_dir.iterdir() if d.is_dir() and d.name.endswith('号地')])
+        if target_houses:
+            house_dirs = [d for d in house_dirs if d.name.replace('号地', '') in target_houses]
         print(f"🔍 探索対象ディレクトリ: {base_dir}")
         print(f"🏠 検出された号地数: {len(house_dirs)}")
     
@@ -421,15 +454,26 @@ def main():
                         
                     print(f"         ✓ ロード完了: サマリー={len(summaries)}シード, シーケンス={len(sequences)}シード")
                     
+                    if args.min_samples_frac is not None:
+                        min_samples = max(2, int(round(args.min_samples_frac * len(summaries))))
+                    else:
+                        min_samples = args.min_samples or DBSCAN_MIN_SAMPLES
+
+                    if args.output_root:
+                        output_dir = Path(args.output_root).expanduser().resolve() / f'FY{fy_year}' / house_dir.name
+                        output_dir.mkdir(parents=True, exist_ok=True)
+                    else:
+                        output_dir = timestamp_dir
+
                     # 1. DBSCANクラスタリング & 散布図保存
-                    print("         📝 DBSCANクラスタリング実行中...")
+                    print(f"         📝 DBSCANクラスタリング実行中... (eps={eps}, min_samples={min_samples})")
                     correspondence = run_dbscan_and_plot(
                         house_id=house_id,
                         target_name=target_name,
                         summaries=summaries,
-                        output_dir=timestamp_dir,
-                        eps=DBSCAN_EPS,
-                        min_samples=DBSCAN_MIN_SAMPLES
+                        output_dir=output_dir,
+                        eps=eps,
+                        min_samples=min_samples
                     )
                     
                     if not correspondence:
@@ -442,12 +486,12 @@ def main():
                     
                     # 3. モード系列CSV保存
                     csv_filename = f"ensemble_states_{house_id}号地_{target_name}_Nmax{nmax}.csv"
-                    csv_path = timestamp_dir / csv_filename
+                    csv_path = output_dir / csv_filename
                     df_voting.to_csv(csv_path, index=False, encoding='utf-8-sig')
                     print(f"         💾 モード系列CSVを保存しました: {csv_filename}")
-                    
+
                     # 4. ヒートマップ描画・保存
-                    plot_and_save_heatmap(df_voting, house_id, target_name, timestamp_dir)
+                    plot_and_save_heatmap(df_voting, house_id, target_name, output_dir)
 
 if __name__ == '__main__':
     main()
