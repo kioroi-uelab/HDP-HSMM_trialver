@@ -43,3 +43,5 @@ result_seed100/
 まとめ/dbscan_tuning_grid.log
 まとめ/comparison_metrics/items/
 まとめ/comparison_metrics.log
+まとめ/comparison_followup/
+まとめ/comparison_followup_aligned.log
