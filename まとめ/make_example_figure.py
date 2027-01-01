@@ -4,10 +4,12 @@
 論文の図 3（推定例、案 B）: 154 号地・食洗機・FY2022、週 2022-12-05〜12-11
 （論文側の依頼 paper/plans/handoff/270101_request_example_figure.md）
 
-(a) 1 年分のヒートマップ（コンセンサスの状態、上が 2022 年 4 月）。選んだ週を枠で囲む
-(b) 選んだ週の拡大: 波形（平均出力 W = Wh/30min × 2、線の下を状態の色で塗る）、状態の帯（Consensus）、c_t
-(c) 100 試行の状態（待機以外）を 1 点ずつ重ねた散布図。色は本番の DBSCAN（ε = 0.25、min_samples = 30）の割り当て
-    （論文側の依頼 270101_request_example_scatter.md で追加。(a)・(b) は描き方を変えず 38 mm 上にずらしただけ）
+(a) 100 試行の状態（待機以外）を 1 点ずつ重ねた散布図。色は本番の DBSCAN（ε = 0.25、min_samples = 30）の割り当て
+(b) 1 年分のヒートマップ（コンセンサスの状態、上が 2022 年 4 月）。選んだ週を枠で囲む
+(c) 選んだ週の拡大: 波形（Wh/30min、線の下を状態の色で塗る）、状態の帯（Consensus）、c_t
+単位はすべて計測値のまま Wh/30min（W への換算はしない）。
+版: v1 = ヒートマップと週の拡大だけ（5116503）、v2 = 散布図を (c) として下に足し W 表示（08f42a8）、
+    v3 = 本文の流れに合わせて 散布図→ヒートマップ→週 の順に並べ替え、Wh/30min に統一（今の版）
 
 書式は図 1（paper/fig/source/make_pipeline.py）に合わせる: Times New Roman 7 pt、mathtext stix、svg.fonttype none、
 線 0.5 pt、行の名前は軸の左に右寄せ。推定結果は読むだけで変えない。
@@ -17,7 +19,7 @@
   cd ~/H/HDP-HSMM_trialver/まとめ
   ../hsmm_env/bin/python3 make_example_figure.py
 出力: まとめ/example_series/figure/example_state.svg / example_state.png（600 dpi）/ example_state_check.json
-      / example_state_scatter_points.csv。(c) を足す前の版は example_state_v1_ab.svg / .png（手でコピー）
+      / example_state_scatter_points.csv。前の版は example_state_v1_ab.* / example_state_v2_abc_W.*（手でコピー）
 """
 import json
 from pathlib import Path
@@ -43,7 +45,7 @@ OUT = HERE / 'example_series' / 'figure'
 FY, HOUSE, ITEM = 2022, '154', '食洗機'
 WEEK = pd.Timestamp('2022-12-05')
 EPS, MIN_SAMPLES_FRAC = 0.25, 0.3  # 本番の DBSCAN
-NOISE_LABEL_XY = (30, 3)  # (c) の "Noise" の位置（分, W）。点を見て決める
+NOISE_LABEL_XY = (30, 1.5)  # (a) の "Noise" の位置（分, Wh/30min）。点を見て決める
 
 for f in ['times.ttf', 'timesbd.ttf', 'timesi.ttf', 'timesbi.ttf']:  # Linux 側に無いので Windows のフォントを使う
     p = Path('/mnt/c/Windows/Fonts') / f
@@ -61,8 +63,8 @@ INK, INK2 = '#191919', '#666666'
 STANDBY, NOISE, MISSING = '#efefef', '#9c9c9c', '#ffffff'
 CONS = ['#257de0', '#f47230']
 MM = 1 / 25.4
-W, DY = 81, 38.1  # (c) の分だけ (a)・(b) を上にずらす（mm）。600 dpi でちょうど 900 px になる値にし、v1 と画素をそろえる
-H = 95 + DY
+W, H = 81, 133.0
+UNIT_LABEL = 'Wh/30 min'
 L, R = 14.5, 77.0  # 軸の左右（mm）
 
 
@@ -98,13 +100,13 @@ def scatter_points():
     ms = round(MIN_SAMPLES_FRAC * n)
     lab = DBSCAN(eps=EPS, min_samples=ms).fit_predict(X)
     col = [c for c in df.columns if c.startswith('mean_')][0]
-    df = df.assign(cluster=lab, mean_W=df[col] * 2)
+    df = df.assign(cluster=lab, mean_wh=df[col])
     # 本番の ensemble_states と同じ投票結果になるか確かめる
     corr = g.correspondence_from_labels(df, lab, list(seqs))
     v = g.rsm.run_ensemble_voting(seqs, corr, max_time_index=max(len(x) for x in seqs.values()))
     e = pd.read_csv(next(d.glob('ensemble_states_*.csv')))
     same = float((v.smoothed_state.to_numpy() == e.smoothed_state.to_numpy()).mean())
-    # 参考: 同じ試行・状態のコマの生データの算術平均（W）。図 3 本文の値（コンセンサス後のコマの算術平均）と比べるため
+    # 参考: 同じ試行・状態のコマの生データの算術平均（Wh/30min）。図 3 本文の値（コンセンサス後のコマの算術平均）と比べるため
     raw = pd.read_csv(ec.DATA_ROOT / f'{HOUSE}号地' / f'{HOUSE}_30Min.csv', usecols=['日時', ITEM])
     raw['日時'] = pd.to_datetime(raw['日時'])
     raw = raw.drop_duplicates('日時').set_index('日時')[ITEM]
@@ -112,31 +114,31 @@ def scatter_points():
     arith = []
     for sd, stt in zip(df.seed, df.state):
         sq = seqs[int(sd)].state.to_numpy()
-        arith.append(float(yv[sq == stt].mean() * 2))
-    df['arith_mean_W'] = arith
+        arith.append(float(yv[sq == stt].mean()))
+    df['arith_mean_wh'] = arith
     return d, df, n, ms, same
 
 
-def plot_c(fig, ax_at, major):
+def plot_scatter(fig, ax_at):
     d, df, n, ms, same = scatter_points()
-    df.drop(columns=[c for c in df.columns if c.startswith('mean_') and c != 'mean_W']).to_csv(
+    df.drop(columns=[c for c in df.columns if c.startswith('mean_') and c != 'mean_wh']).to_csv(
         OUT / 'example_state_scatter_points.csv', index=False, encoding='utf-8-sig')
-    fig.text(1.0 / W, 37.8 / H, '(c)', ha='left', va='top', fontsize=8, color=INK)
-    ac = ax_at(L, 9.0, R, 34.0, dy=0)
+    fig.text(1.0 / W, 131.8 / H, '(a)', ha='left', va='top', fontsize=8, color=INK)
+    ac = ax_at(L, 100.0, R, 123.5)
     ac.set_xscale('log')
     ac.set_yscale('log')
     for k in (0, 1):
         q = df[df.cluster == k]
-        ac.scatter(q.avg_duration_min, q.mean_W, s=6, c=CONS[k], alpha=0.55, lw=0, rasterized=True, zorder=3)
+        ac.scatter(q.avg_duration_min, q.mean_wh, s=6, c=CONS[k], alpha=0.55, lw=0, rasterized=True, zorder=3)
     q = df[df.cluster == -1]
-    ac.scatter(q.avg_duration_min, q.mean_W, s=6, marker='x', c=NOISE, lw=0.5, rasterized=True, zorder=2)
+    ac.scatter(q.avg_duration_min, q.mean_wh, s=6, marker='x', c=NOISE, lw=0.5, rasterized=True, zorder=2)
     ac.set_xlim(25, 200)
-    ac.set_ylim(1, 1000)
+    ac.set_ylim(0.5, 400)
     xt = [30, 50, 100, 200]
     ac.set_xticks(xt)
     ac.set_xticklabels([str(x) for x in xt])
-    ac.set_yticks([1, 10, 100, 1000])
-    ac.set_yticklabels(['1', '10', '100', '1000'])
+    ac.set_yticks([1, 10, 100])
+    ac.set_yticklabels(['1', '10', '100'])
     ac.xaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
     ac.yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
     ac.tick_params(which='minor', length=1.2, width=0.5)
@@ -144,11 +146,8 @@ def plot_c(fig, ax_at, major):
     for sp in ('top', 'right'):
         ac.spines[sp].set_visible(False)
     ac.set_xlabel('Mean duration (min)', labelpad=1.5, color=INK)
-    ac.set_ylabel('Mean power (W)', labelpad=2, color=INK)
-    # 直接の名前（クラスタの中央値の右に置く）
-    for k, lab in ((0, 'State 1'), (1, 'State 2')):
-        q = df[df.cluster == k]
-        ac.text(q.avg_duration_min.max() * 1.15, q.mean_W.median(), lab, ha='left', va='center', color=CONS[k])
+    ac.set_ylabel(f'Mean energy\n({UNIT_LABEL})', labelpad=2, color=INK, linespacing=1.0)
+    # 状態 1・2 は図の一番上の凡例で示す。ノイズだけ直接書く
     q = df[df.cluster == -1]
     if len(q):
         ac.text(NOISE_LABEL_XY[0], NOISE_LABEL_XY[1], 'Noise', ha='left', va='center', color=INK2)
@@ -160,10 +159,10 @@ def plot_c(fig, ax_at, major):
         out['clusters'].append({
             'cluster': k, 'label': {0: 'State 1', 1: 'State 2', -1: 'Noise'}[k], 'n_points': int(len(q)),
             'n_seeds': int(q.seed.nunique()), 'seed_share': float(q.seed.nunique() / n),
-            'mean_W_median': float(q.mean_W.median()), 'mean_W_mean': float(q.mean_W.mean()),
+            'mean_wh_median': float(q.mean_wh.median()), 'mean_wh_mean': float(q.mean_wh.mean()),
             'duration_median': float(q.avg_duration_min.median()), 'duration_mean': float(q.avg_duration_min.mean()),
-            'arith_mean_W_median': float(q.arith_mean_W.median()),
-            'mean_W_range': [float(q.mean_W.min()), float(q.mean_W.max())],
+            'arith_mean_wh_median': float(q.arith_mean_wh.median()),
+            'mean_wh_range': [float(q.mean_wh.min()), float(q.mean_wh.max())],
             'duration_range': [float(q.avg_duration_min.min()), float(q.avg_duration_min.max())],
         })
     out['points_per_seed'] = {int(a): int(b) for a, b in df.groupby('seed').size().value_counts().sort_index().items()}
@@ -206,10 +205,10 @@ def main():
 
     fig = plt.figure(figsize=(W * MM, H * MM))
 
-    def ax_at(x0, y0, x1, y1, dy=DY):  # (a)・(b) は v1 の座標のまま DY だけ上にずらす
-        return fig.add_axes([x0 / W, (y0 + dy) / H, (x1 - x0) / W, (y1 - y0) / H])
+    def ax_at(x0, y0, x1, y1):
+        return fig.add_axes([x0 / W, y0 / H, (x1 - x0) / W, (y1 - y0) / H])
 
-    # ---------------- (a) ----------------
+    # ---------------- (b) ヒートマップ ----------------
     A0, A1 = 47.5, 87.0
     ax = ax_at(L, A0, R, A1)
     ax.imshow(codes(s, y.missing.to_numpy(), major).reshape(nday, 48), cmap=cmap, vmin=-0.5, vmax=4.5,
@@ -227,24 +226,26 @@ def main():
     ax.tick_params(colors=INK)
     wi = (WEEK - d0).days
     ax.add_patch(Rectangle((0, wi), 24, 7, fill=False, ec=INK, lw=0.8, zorder=5, clip_on=False))
-    ax.text(24.4, wi + 3.5, '(b)', ha='left', va='center', color=INK)
-    fig.text(1.0 / W, (93.8 + DY) / H, '(a)', ha='left', va='top', fontsize=8, color=INK)
-    # 凡例（上に 1 行）
+    ax.text(24.4, wi + 3.5, '(c)', ha='left', va='center', color=INK)
+    fig.text(1.0 / W, 90.8 / H, '(b)', ha='left', va='top', fontsize=8, color=INK)
+    # 凡例（図の一番上に 1 行。図全体の凡例）
     x0 = 24.0
     for c, lab in [(CONS[0], 'State 1'), (CONS[1], 'State 2'), (STANDBY, 'Standby')]:
-        fig.patches.append(Rectangle((x0 / W, (88.9 + DY) / H), 2.4 / W, 2.4 / H, transform=fig.transFigure,
+        fig.patches.append(Rectangle((x0 / W, 126.0 / H), 2.4 / W, 2.4 / H, transform=fig.transFigure,
                                      fc=c, ec=INK2 if c == STANDBY else 'none', lw=0.3))
-        fig.text((x0 + 3.2) / W, (90.1 + DY) / H, lab, ha='left', va='center', color=INK)
+        fig.text((x0 + 3.2) / W, 127.2 / H, lab, ha='left', va='center', color=INK)
         x0 += 16.0
 
-    # ---------------- (b) ----------------
+    # ---------------- (c) 週の拡大 ----------------
     w = y[(y.dt >= WEEK) & (y.dt < WEEK + pd.Timedelta(days=7))].reset_index(drop=True)
     assert len(w) == 336
     t = np.arange(337) * 0.5  # 時間（h）
-    v = np.clip(w.value.to_numpy(), 0, None)  # W（負の値は無い。念のため 0 で切る）
+    unit, factor = ec.unit_of(ITEM)
+    assert unit == 'W' and factor == 2.0
+    v = np.clip(w.value.to_numpy() / factor, 0, None)  # Wh/30min に戻す（負の値は無い。念のため 0 で切る）
     ws = w.state.to_numpy()
     wc = w.c.to_numpy()
-    fig.text(1.0 / W, (38.6 + DY) / H, '(b)', ha='left', va='top', fontsize=8, color=INK)
+    fig.text(1.0 / W, 40.4 / H, '(c)', ha='left', va='top', fontsize=8, color=INK)
 
     ap = ax_at(L, 24.0, R, 36.5)   # 波形
     ab = ax_at(L, 20.2, R, 22.9)   # 状態の帯
@@ -253,9 +254,9 @@ def main():
         mk = ws == k
         ap.bar(t[:-1][mk], v[mk], width=0.5, align='edge', color=CONS[i], lw=0, zorder=2)
     ap.step(t, np.r_[v, v[-1]], where='post', color=INK, lw=0.5, zorder=3)
-    ap.set_ylim(0, max(520, v.max() * 1.05))
-    ap.set_yticks([0, 300])
-    ap.set_ylabel('Power (W)', labelpad=2, color=INK)
+    ap.set_ylim(0, max(260, v.max() * 1.05))
+    ap.set_yticks([0, 100, 200])
+    ap.set_ylabel(f'Energy\n({UNIT_LABEL})', labelpad=2, color=INK, linespacing=1.0)
     for k2 in range(8):
         for a in (ap, ab, acx):
             a.axvline(24 * k2, color=INK2, lw=0.3, zorder=1)
@@ -266,7 +267,7 @@ def main():
     ab.imshow(wcode[None, :], cmap=cmap, vmin=-0.5, vmax=4.5, aspect='auto', interpolation='nearest',
               extent=[0, 168, 0, 1])
     ab.set_yticks([])
-    fig.text((L - 1.2) / W, (21.55 + DY) / H, 'Consensus', ha='right', va='center', color=INK)
+    fig.text((L - 1.2) / W, 21.55 / H, 'Consensus', ha='right', va='center', color=INK)
 
     low = wc < 0.5
     # 待機の時刻は c_t = 1 なので、棒にすると段全体が灰色の塊になる。灰色の階段線にし、0.5 未満のコマだけ黒い棒にする
@@ -276,7 +277,7 @@ def main():
     acx.set_ylim(0, 1.05)
     acx.set_yticks([])
     acx.text(168.8, 0.5, '0.5', ha='left', va='center', color=INK2, clip_on=False)
-    fig.text((L - 1.2) / W, (14.4 + DY) / H, 'Vote share\n' + r'($c_t$)', ha='right', va='center', color=INK,
+    fig.text((L - 1.2) / W, 14.4 / H, 'Vote share\n' + r'($c_t$)', ha='right', va='center', color=INK,
              linespacing=1.0)
     for a in (ap, ab, acx):
         a.set_xlim(0, 168)
@@ -289,8 +290,8 @@ def main():
     acx.tick_params(axis='x', length=0)
     acx.set_xlabel('December', labelpad=1.5, color=INK)
 
-    # ---------------- (c) ----------------
-    sc = plot_c(fig, ax_at, major)
+    # ---------------- (a) 散布図 ----------------
+    sc = plot_scatter(fig, ax_at)
 
     fig.savefig(OUT / 'example_state.svg', dpi=600)
     fig.savefig(OUT / 'example_state.png', dpi=600)
@@ -302,12 +303,12 @@ def main():
     chk = {
         'result_dir': d, 'n_days': nday, 'n_slots': int(len(y)), 'n_missing': int(y.missing.sum()),
         'n_noise': int((s == es.NOISE).sum()), 'active_share_year': float(act.mean()),
-        'states': [{'label': i + 1, 'state_id': int(k), 'mean_W': st[k]['mean'], 'mean_duration_min': st[k]['dur_min'],
+        'states': [{'label': i + 1, 'state_id': int(k), 'mean_wh': st[k]['mean'] / 2, 'mean_duration_min': st[k]['dur_min'],
                     'n_slots': int((s == k).sum()), 'n_runs': len(rl[int(k)])} for i, k in enumerate(major)],
         'week_c_mean': float(wc.mean()),
         'week_low_c': [{'datetime': str(w.dt[i]), 'c': float(wc[i]), 'state': int(ws[i])} for i in np.flatnonzero(low)],
         'week_n_slots': int(len(w)), 'week_n_missing': int(w.missing.sum()), 'week_n_noise': int((ws == es.NOISE).sum()),
-        'week_max_W': float(v.max()),
+        'week_max_wh': float(v.max()),
         'scatter': sc,
         'state1_adjacency': adjacency(s, major),
     }
